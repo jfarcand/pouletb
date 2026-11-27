@@ -67,6 +67,23 @@ pub struct Config {
     pub peer_id: Option<String>,
     /// Client name in tracker User-Agent and peer handshakes; null = "rqbit <version>".
     pub client_name: Option<String>,
+    /// `pouletb serve`: the Transmission-compatible endpoint for Radarr and Sonarr.
+    pub serve: Serve,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Serve {
+    /// Address of the RPC endpoint. It has no authentication and can delete
+    /// downloaded files, so keep it on loopback unless the network is yours.
+    pub listen: SocketAddr,
+    /// Where `serve` keeps its torrents between runs; `~` is expanded.
+    /// null = `$XDG_DATA_HOME/pouletb`, else `~/.local/share/pouletb`.
+    pub state_dir: Option<String>,
+    /// With `share` on, stop seeding a torrent once uploaded / size reaches
+    /// this; null = seed until the client sets a limit. With `share` off,
+    /// torrents stop as soon as they are complete.
+    pub seed_ratio: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -160,6 +177,18 @@ impl Default for Config {
             allowlist_url: None,
             peer_id: None,
             client_name: None,
+            serve: Serve::default(),
+        }
+    }
+}
+
+impl Default for Serve {
+    fn default() -> Self {
+        Self {
+            // Transmission's port and loopback address, where Radarr and Sonarr look first.
+            listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 9091)),
+            state_dir: None,
+            seed_ratio: None,
         }
     }
 }
@@ -306,6 +335,28 @@ impl Config {
         self.output.as_deref().map(expand_tilde)
     }
 
+    /// The directory `serve` keeps its torrent list and seeding bookkeeping in.
+    pub fn state_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.serve.state_dir {
+            return Some(expand_tilde(dir));
+        }
+        let base = match env::var_os("XDG_DATA_HOME") {
+            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+            _ => env::home_dir()?.join(".local").join("share"),
+        };
+        Some(base.join("pouletb"))
+    }
+
+    /// The ratio at which `serve` stops seeding a torrent the client set no limit
+    /// for: 0 when `share` is off (stop once complete), `serve.seed_ratio` when on.
+    pub fn serve_seed_ratio(&self) -> Option<f64> {
+        if self.share {
+            self.serve.seed_ratio
+        } else {
+            Some(0.0)
+        }
+    }
+
     pub fn session_options(&self) -> anyhow::Result<SessionOptions> {
         let peer_opts = PeerConnectionOptions {
             connect_timeout: Some(Duration::from_secs(self.peer_timeouts.connect)),
@@ -345,6 +396,11 @@ impl Config {
             && !proxy.starts_with("socks5://")
         {
             bail!("proxy {proxy:?}: only socks5:// is supported");
+        }
+        if let Some(ratio) = self.serve.seed_ratio
+            && !(ratio.is_finite() && ratio >= 0.0)
+        {
+            bail!("serve.seed_ratio {ratio}: expected a number >= 0");
         }
 
         Ok(SessionOptions {
@@ -604,6 +660,28 @@ mod tests {
     }
 
     #[test]
+    fn serve_defaults_and_seed_ratio() {
+        let c = Config::default();
+        assert_eq!(
+            c.serve.listen,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 9091))
+        );
+        assert_eq!(
+            c.serve_seed_ratio(),
+            Some(0.0),
+            "share off stops once complete"
+        );
+        let sharing: Config =
+            serde_json::from_str(r#"{"share": true, "serve": {"seed_ratio": 1.5}}"#).unwrap();
+        assert_eq!(sharing.serve_seed_ratio(), Some(1.5));
+        let forever: Config = serde_json::from_str(r#"{"share": true}"#).unwrap();
+        assert_eq!(forever.serve_seed_ratio(), None);
+        let dir: Config = serde_json::from_str(r#"{"serve": {"state_dir": "~/s"}}"#).unwrap();
+        assert_eq!(dir.state_dir(), Some(env::home_dir().unwrap().join("s")));
+        assert!(serde_json::from_str::<Config>(r#"{"serve": {"lisen": "x"}}"#).is_err());
+    }
+
+    #[test]
     fn bad_values_are_rejected() {
         let bad = |json: &str| {
             serde_json::from_str::<Config>(json)
@@ -613,5 +691,6 @@ mod tests {
         assert!(bad(r#"{"proxy": "http://x:1"}"#).is_err());
         assert!(bad(r#"{"peer_id": "nothex"}"#).is_err());
         assert!(bad(r#"{"upload_limit": "1K"}"#).is_err());
+        assert!(bad(r#"{"serve": {"seed_ratio": -1}}"#).is_err());
     }
 }

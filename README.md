@@ -6,7 +6,7 @@
 
 **Download one torrent from the command line, then exit, or keep sharing it.**
 
-No GUI, no daemon, no web UI, no RSS, no plugins. Give it a `.torrent` file, a magnet link or a URL; it shows a progress bar, verifies every piece, and quits when the files are on disk. With `--share` it stays and seeds until you press Ctrl-C.
+No GUI, no web UI, no RSS, no plugins. Give it a `.torrent` file, a magnet link or a URL; it shows a progress bar, verifies every piece, and quits when the files are on disk. With `--share` it stays and seeds until you press Ctrl-C. And `pouletb serve` lets [Radarr and Sonarr](#radarr-and-sonarr-pouletb-serve) use it as their torrent client.
 
 ```
 $ pouletb debian-13.7.0-amd64-netinst.iso.torrent
@@ -20,7 +20,7 @@ The BitTorrent engine is [librqbit](https://github.com/ikatson/rqbit): trackers 
 pouletb runs on [rqbit](https://github.com/ikatson/rqbit)'s engine and would not exist without it. For a server, a web UI, streaming or many torrents, use rqbit (`brew install rqbit`). pouletb just makes the one-torrent command line simpler (as of rqbit 9.0.1):
 
 - **Exits when done**; `--share` seeds. `rqbit download` keeps running unless `-e`.
-- **No HTTP API compiled in.** rqbit starts one on localhost unless `--disable-http-api`.
+- **No rqbit HTTP API compiled in.** rqbit starts one on localhost unless `--disable-http-api`. `pouletb serve` speaks Transmission's RPC instead, which Radarr and Sonarr already know.
 - **A JSON config file** instead of flags and environment variables.
 - **One progress bar** instead of log lines.
 - **A VPN kill switch** and **macOS double-click** for `.torrent` files and magnet links.
@@ -70,6 +70,22 @@ pouletb --print-config                   # the effective config, as JSON
 **Ctrl-C** stops cleanly. Rerun the same command with `--overwrite` to resume: pieces already on disk are re-verified, not downloaded again. (`--overwrite` is needed because librqbit refuses to write over existing files by default.)
 
 **Multi-file torrents** are downloaded into a sub-folder named after the torrent.
+
+## Radarr and Sonarr: `pouletb serve`
+
+`pouletb serve` keeps running and answers the part of Transmission's RPC that Radarr and Sonarr use: they add torrents, follow their progress, set seeding goals and remove them once imported. Torrents are kept between runs, and every one goes through the same config (`bind_interface` kill switch included).
+
+```bash
+pouletb serve -o ~/Downloads/torrents    # or set "output" in the config
+```
+
+In Radarr or Sonarr, add a **Transmission** download client: host `localhost`, port `9091`, no username or password. Set a **Category** (say `radarr`) to keep their downloads apart: they go into `<output>/radarr`.
+
+- **Seeding.** With `share` off (the default), a torrent stops as soon as it is complete, and Radarr removes it after the import. With `share` on, it seeds until `serve.seed_ratio`, or forever when that is null. A seed ratio or time set on the indexer in Radarr or Sonarr applies to that torrent either way.
+- **Where torrents live.** librqbit's session file and pouletb's ledger are in `serve.state_dir` (default `~/.local/share/pouletb`).
+- **No password.** The RPC listens on `127.0.0.1:9091` and anyone who can reach it can delete downloads, so keep `serve.listen` on loopback unless the network is yours.
+- **VPN.** With `bind_interface` set, `serve` refuses to start while the VPN is down, and exits when its interface goes away or changes, so a service manager restarts it bound to the new one.
+- **Stop** with Ctrl-C or SIGTERM. To run it at login on macOS, a LaunchAgent with `KeepAlive` restarts it after a VPN change.
 
 ## Sharing: be a good peer
 
@@ -166,6 +182,9 @@ Unknown keys and invalid values are rejected at startup with the file's name, so
 | `blocklist_url`, `allowlist_url` | null | IP lists (P2P/DAT format, optionally gzipped). |
 | `peer_id` | null | 40 hex characters; null = random each run. |
 | `client_name` | null | Name in tracker User-Agent and peer handshakes; null = `rqbit <version>`. |
+| `serve.listen` | `"127.0.0.1:9091"` | Address of `pouletb serve`'s RPC. It has no password. |
+| `serve.state_dir` | null | Where `serve` keeps its torrents between runs; null = `$XDG_DATA_HOME/pouletb`, else `~/.local/share/pouletb`. |
+| `serve.seed_ratio` | null | With `share` on, stop seeding at this uploaded / size ratio; null = keep seeding. With `share` off, `serve` stops torrents once complete. |
 
 All defaults are librqbit's except `listen.enabled` and `listen.upnp`, which librqbit leaves off. Peers that can connect *to* you make downloads noticeably faster on most home networks; set both to `false` to stay outbound-only.
 
@@ -196,8 +215,8 @@ Route peer connections through a SOCKS5 proxy:
 
 ## What it deliberately does not do
 
-- **Manage several torrents or run in the background.** One invocation, one torrent.
-- **Remember torrents between runs.** There is no session state; resuming or seeding again is just rerunning with `--overwrite`.
+- **Manage several torrents from the command line.** One invocation, one torrent, no session state: resuming or seeding again is just rerunning with `--overwrite`. Several torrents at once, kept between runs, is `pouletb serve`, driven by Radarr or Sonarr.
+- **A web UI, RSS feeds or a queue.** `serve` downloads every torrent at once and is driven by its clients; it has no interface of its own.
 
 ## Changes
 

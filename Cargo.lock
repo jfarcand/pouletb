@@ -2186,11 +2186,16 @@ name = "pouletb"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "indicatif",
  "ipnet",
  "librqbit",
  "network-interface",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

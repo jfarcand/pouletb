@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! pouletb — download one torrent, then exit (or keep seeding it with `--share`).
-//! No GUI, no daemon.
+//! No GUI. `pouletb serve` keeps running instead and takes torrents from
+//! Radarr, Sonarr and other Transmission clients.
 
-use std::{fs, io, net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    fs, io,
+    net::SocketAddr,
+    path::{self, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, bail};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session};
 use tokio::{signal, time};
 use tracing::Level;
 
 mod config;
+mod ledger;
+mod rpc;
+mod serve;
 
 /// indicatif's template syntax, not a `format!` string.
 const DOWNLOAD_TEMPLATE: &str =
@@ -21,19 +30,24 @@ const DOWNLOAD_TEMPLATE: &str =
 #[derive(Parser)]
 #[command(
     version,
-    about = "Download a single torrent, then exit or keep sharing it"
+    about = "Download a single torrent, then exit or keep sharing it",
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
 )]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Path to a .torrent file, a magnet link, or an http(s) URL to a .torrent
     #[arg(required_unless_present = "print_config")]
     torrent: Option<String>,
 
     /// Directory to download into [default: `output` from the config file, else .]
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     output: Option<PathBuf>,
 
     /// Config file [default: ~/.config/pouletb/config.json]
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", global = true)]
     config: Option<PathBuf>,
 
     /// Resume into / overwrite files that already exist in the output directory
@@ -62,8 +76,16 @@ struct Args {
     print_config: bool,
 
     /// Show librqbit logs (repeat for more: -v info, -vv debug)
-    #[arg(short, action = clap::ArgAction::Count)]
+    #[arg(short, action = clap::ArgAction::Count, global = true)]
     verbose: u8,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Keep running and take torrents from Radarr, Sonarr or any Transmission
+    /// client, on the RPC address in `serve.listen` (default 127.0.0.1:9091).
+    /// Torrents are kept between runs. Stop with Ctrl-C or SIGTERM.
+    Serve,
 }
 
 #[tokio::main]
@@ -88,6 +110,26 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&config)?);
         return Ok(());
     }
+
+    if matches!(args.command, Some(Command::Serve)) {
+        // A service starts in / or the home directory: a download dir must be explicit.
+        let output = args
+            .output
+            .clone()
+            .or_else(|| config.output_dir())
+            .context("serve needs a download directory: set `output` in the config, or pass -o")?;
+        fs::create_dir_all(&output)
+            .with_context(|| format!("cannot create {}", output.display()))?;
+        // Clients get this path back in every torrent's downloadDir.
+        let output = path::absolute(&output)?;
+        let wanted = config.bind_interface.clone();
+        let bound = prepare_network(&mut config)?;
+        let binding = wanted
+            .zip(bound)
+            .map(|(wanted, bound)| serve::Binding { wanted, bound });
+        return serve::run(&config, output, binding).await;
+    }
+
     let Some(torrent) = args.torrent.as_deref() else {
         bail!("missing torrent argument");
     };
@@ -100,18 +142,7 @@ async fn main() -> anyhow::Result<()> {
 
     fs::create_dir_all(&output).with_context(|| format!("cannot create {}", output.display()))?;
 
-    if let Some((name, ip)) = config.resolve_bind_interface()? {
-        match ip {
-            Some(ip) => eprintln!("bound to {name} ({ip})"),
-            None => eprintln!("bound to {name}"),
-        }
-    }
-    if let Some(busy) = config.pick_free_listen_port() {
-        eprintln!("listen port {busy} is in use, listening on a random port instead");
-    }
-    if let Some(busy) = config.pick_free_dht_port() {
-        eprintln!("DHT port {busy} is in use, using a random port instead");
-    }
+    prepare_network(&mut config)?;
 
     // A one-shot tool: no session persistence or fastresume.
     let session = Session::new_with_opts(output, config.session_options()?)
@@ -180,6 +211,25 @@ async fn main() -> anyhow::Result<()> {
     }
     session.stop().await;
     Ok(())
+}
+
+/// Resolve `bind_interface` and move off busy ports, reporting each change.
+/// Returns the interface bound to, if any.
+fn prepare_network(config: &mut config::Config) -> anyhow::Result<Option<String>> {
+    let bound = config.resolve_bind_interface()?.map(|(name, ip)| {
+        match ip {
+            Some(ip) => eprintln!("bound to {name} ({ip})"),
+            None => eprintln!("bound to {name}"),
+        }
+        name
+    });
+    if let Some(busy) = config.pick_free_listen_port() {
+        eprintln!("listen port {busy} is in use, listening on a random port instead");
+    }
+    if let Some(busy) = config.pick_free_dht_port() {
+        eprintln!("DHT port {busy} is in use, using a random port instead");
+    }
+    Ok(bound)
 }
 
 /// Serve the completed torrent to other peers until Ctrl-C.
