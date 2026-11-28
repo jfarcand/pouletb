@@ -5,7 +5,6 @@ edition = "2024"
 description = "Download a single torrent from the command line, then exit; or serve torrents to Radarr and Sonarr"
 license = "Apache-2.0"
 repository = "https://github.com/jfarcand/pouletb"
-homepage = "https://github.com/jfarcand/pouletb"
 readme = "README.md"
 keywords = ["torrent", "bittorrent", "magnet", "download", "cli"]
 categories = ["command-line-utilities", "network-programming"]
