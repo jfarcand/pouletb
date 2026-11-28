@@ -1,6 +1,6 @@
 [package]
 name = "pouletb"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Download a single torrent from the command line, then exit; or serve torrents to Radarr and Sonarr"
 license = "Apache-2.0"

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - `pouletb serve` keeps running and answers Transmission's RPC on `127.0.0.1:9091`, so Radarr and Sonarr can use pouletb as their download client: add torrents (`.torrent` data, magnet links, URLs), follow progress, set seed ratio and seed time, remove with or without the files. Torrents survive restarts. Configured under the new `serve` key (`listen`, `state_dir`, `seed_ratio`).
 - With `share` off, `serve` stops each torrent once complete; with it on, at `serve.seed_ratio` or never, unless the client sets a goal for that torrent.
