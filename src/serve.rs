@@ -11,7 +11,10 @@ use std::{
     fs,
     hash::BuildHasher,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -97,6 +100,11 @@ struct Daemon {
     /// librqbit's uploaded count per torrent at the last tick; it restarts
     /// from zero on pause and on every run, so the ledger adds the deltas.
     last_uploaded: Mutex<HashMap<Id20, u64>>,
+    /// The id for the next torrent. librqbit's own pick with a session file
+    /// is "highest saved id + 1", and a torrent is saved only once added, so
+    /// two adds close together get the same id and the second is answered
+    /// with the first torrent. pouletb hands out ids itself instead.
+    next_id: AtomicUsize,
 }
 
 /// A poisoned lock only means another request failed mid-update; the maps
@@ -159,6 +167,8 @@ async fn start(
         eprintln!("warning: {listen} is reachable from the network, and the RPC has no password");
     }
 
+    let next_id =
+        session.with_torrents(|torrents| torrents.map(|(id, _)| id + 1).max().unwrap_or(0));
     let daemon = Arc::new(Daemon {
         session,
         download_dir,
@@ -169,6 +179,7 @@ async fn start(
         pending: Mutex::new(HashMap::new()),
         ledger: Mutex::new(Ledger::load(&state_dir.join("ledger.json"))?),
         last_uploaded: Mutex::new(HashMap::new()),
+        next_id: AtomicUsize::new(next_id),
     });
     Ok((daemon, listener))
 }
@@ -551,6 +562,7 @@ impl Daemon {
             trackers: (!trackers.is_empty()).then_some(trackers),
             force_tracker_interval: self.force_tracker_interval,
             initial_peers: (!listed.seen_peers.is_empty()).then(|| listed.seen_peers.clone()),
+            preferred_id: Some(self.next_id.fetch_add(1, Ordering::Relaxed)),
             ..Default::default()
         };
         match self
@@ -559,6 +571,13 @@ impl Daemon {
             .await?
         {
             AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => {
+                if h.info_hash() != listed.info_hash {
+                    bail!(
+                        "the session answered adding {} with {}",
+                        listed.info_hash.as_string(),
+                        h.info_hash().as_string()
+                    );
+                }
                 eprintln!(
                     "added {} into {}",
                     h.name().unwrap_or_default(),
@@ -908,16 +927,18 @@ mod tests {
                 json!({ "ids": [single_hash.to_uppercase()], "seedRatioLimit": 0.0, "seedRatioMode": 1 }),
             )
             .await;
-        client
-            .ok(
+        // Two grabs at once, as Radarr does: each must become its own torrent.
+        // The second is a folder holding one file: still a folder, as
+        // Transmission lays it out.
+        tokio::join!(
+            client.ok(
                 "torrent-add",
-                json!({ "metainfo": pack, "download-dir": dir }),
-            )
-            .await;
+                json!({ "metainfo": pack, "download-dir": dir })
+            ),
+            client.ok("torrent-add", json!({ "metainfo": solo })),
+        );
         let dup = client.ok("torrent-add", json!({ "metainfo": pack })).await;
         assert!(dup.get("torrent-duplicate").is_some(), "{dup}");
-        // A folder holding one file: still a folder, as Transmission lays it out.
-        client.ok("torrent-add", json!({ "metainfo": solo })).await;
 
         // Both verify against the files already there, then seed.
         let mut torrents = Vec::new();
