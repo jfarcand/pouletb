@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `pouletb serve` no longer runs out of file descriptors ("RPC accept failed: Too many open files") after peers keep asking for torrents it no longer has. librqbit leaves such sockets open until `listen.max_pending_handshakes` of them pile up; the default is now 32 instead of 256. A config file that sets 256 should be lowered too.
+- librqbit 9.1.0, whose listener no longer dies when that limit is reached.
+
 ## 0.3.0
 
 - `pouletb serve` keeps running and answers Transmission's RPC on `127.0.0.1:9091`, so Radarr and Sonarr can use pouletb as their download client: add torrents (`.torrent` data, magnet links, URLs), follow progress, set seed ratio and seed time, remove with or without the files. Torrents survive restarts. Configured under the new `serve` key (`listen`, `state_dir`, `seed_ratio`).

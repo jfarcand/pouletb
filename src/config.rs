@@ -155,7 +155,8 @@ pub enum Rate {
 
 // The values librqbit 9 uses when the option is unset (see its peer_connection.rs
 // and live/mod.rs), spelled out so the config file shows what is in effect.
-// The one deliberate difference: listening with UPnP is on (see `Listen`).
+// The deliberate differences, listening with UPnP and fewer pending handshakes,
+// are in `Listen`.
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -201,8 +202,10 @@ impl Default for Listen {
             mode: ListenMode::Tcp,
             upnp: true,
             announce_port: None,
-            // librqbit's DEFAULT_MAX_PENDING_INCOMING_HANDSHAKE_CHECKS, which it does not export.
-            max_pending_handshakes: 256,
+            // Not librqbit's 256: once a handshake fails, its listener leaves the
+            // other pending sockets open until this many pile up, and macOS gives
+            // a launchd service 256 files in all.
+            max_pending_handshakes: 32,
         }
     }
 }
@@ -362,6 +365,7 @@ impl Config {
             connect_timeout: Some(Duration::from_secs(self.peer_timeouts.connect)),
             read_write_timeout: Some(Duration::from_secs(self.peer_timeouts.read_write)),
             keep_alive_interval: Some(Duration::from_secs(self.peer_timeouts.keep_alive)),
+            ..Default::default()
         };
         let listen = self.listen.enabled.then(|| ListenerOptions {
             mode: match self.listen.mode {

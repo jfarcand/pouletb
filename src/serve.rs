@@ -779,6 +779,10 @@ mod tests {
     use std::{env, process};
 
     use librqbit::{CreateTorrentOptions, create_torrent, spawn_utils::BlockingSpawner};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     use super::*;
 
@@ -847,6 +851,58 @@ mod tests {
             .await
             .unwrap();
         BASE64.encode(created.as_bytes().unwrap())
+    }
+
+    /// Peers keep asking for torrents that are gone. librqbit must hang up on
+    /// them: it used to leave their sockets open until none were left for the RPC.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refused_peers_are_hung_up_on() {
+        const PEERS: usize = 150;
+        let root = env::temp_dir().join(format!("pouletb-peers-{}", process::id()));
+        let mut config: Config = serde_json::from_value(json!({
+            "listen": { "port": 0, "upnp": false },
+            "dht": { "enabled": false },
+            "local_discovery": false,
+            "serve": { "listen": "127.0.0.1:0", "state_dir": root.join("state") },
+        }))
+        .unwrap();
+        config.trackers.enabled = false;
+        let cap = config.listen.max_pending_handshakes;
+        let (daemon, _rpc) = start(&config, root.join("downloads")).await.unwrap();
+        let port = daemon.session.listen_addr().unwrap().port();
+
+        let mut handshake = b"\x13BitTorrent protocol".to_vec();
+        handshake.extend([0; 8]);
+        handshake.extend([0xab; 20]); // a torrent the session does not have
+        handshake.extend(b"-XX0000-abcdefghijkl");
+
+        let mut peers = Vec::new();
+        for _ in 0..PEERS {
+            peers.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        // Over a network the handshakes arrive after the connections do.
+        time::sleep(Duration::from_millis(300)).await;
+        for peer in &mut peers {
+            // Fails if the listener is gone; the checks below say so.
+            let _ = peer.write_all(&handshake).await;
+        }
+        time::sleep(Duration::from_secs(2)).await;
+        let mut open = 0;
+        for peer in &mut peers {
+            let read = time::timeout(Duration::from_millis(20), peer.read(&mut [0; 1])).await;
+            open += usize::from(read.is_err());
+        }
+        assert!(
+            open <= cap,
+            "{open} of {PEERS} refused peers still connected"
+        );
+        assert!(cap < PEERS, "the cap is not exercised");
+        TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("the listener survives a full queue");
+
+        daemon.session.stop().await;
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Radarr's whole conversation with a Transmission client, against a real

@@ -163,7 +163,7 @@ Unknown keys and invalid values are rejected at startup with the file's name, so
 | `listen.mode` | `"tcp"` | `"tcp"`, `"utp"` or `"tcp-and-utp"`. |
 | `listen.upnp` | `true` | Ask the router to forward the port. |
 | `listen.announce_port` | null | Port to announce if it differs from `port` (manual NAT forwarding). |
-| `listen.max_pending_handshakes` | `256` | Incoming handshakes checked at once. |
+| `listen.max_pending_handshakes` | `32` | Incoming handshakes checked at once, and the most refused peers whose sockets can linger. |
 | `dht.enabled` | `true` | Needed for magnet links and for torrents whose trackers are dead. |
 | `dht.port` | null | null = the previous run's port, else random. |
 | `dht.bootstrap` | null | `host:port` list; null = librqbit's built-in nodes. |
